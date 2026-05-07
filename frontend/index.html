@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Market Alerts</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <aside>
+      <div class="brand">Market Alerts</div>
+      <nav>
+        <button data-page="dashboard">Dashboard</button>
+        <button data-page="watchlist">Watchlist</button>
+        <button data-page="strategies">Strategies</button>
+        <button data-page="signals">Signals</button>
+        <button data-page="settings">Settings</button>
+      </nav>
+      <button id="runScan" class="secondary">Run scan</button>
+    </aside>
+    <main>
+      <section id="login" class="panel">
+        <h1>Admin Login</h1>
+        <form id="loginForm" class="row">
+          <input id="adminPassword" type="password" placeholder="ADMIN_PASSWORD" required />
+          <button>Unlock</button>
+        </form>
+      </section>
+      <section id="app" hidden>
+        <div id="status"></div>
+        <div id="content"></div>
+      </section>
+    </main>
+    <script src="/static/app.js"></script>
+  </body>
+</html>
+
