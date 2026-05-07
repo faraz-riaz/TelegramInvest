@@ -120,6 +120,20 @@ The worker calculates:
 
 Detector functions for common patterns live in `app/services/detectors.py`; the MVP strategy builder uses generic indicator/operator rules so custom strategies can be edited from the UI.
 
+## Watchlist Charts
+
+The Watchlist page includes candlestick charts with volume for saved tickers. Chart ranges are fetched from Alpaca on demand using OHLCV bars:
+
+- `2H`: 1-minute candles
+- `1D`: 5-minute candles
+- `5D`: 15-minute candles
+- `1M`: 1-hour candles
+- `3M`, `6M`, `1Y`: 1-day candles
+
+The browser loads Lightweight Charts from a pinned CDN URL, so the chart panel needs browser network access in addition to configured Alpaca credentials.
+
+The chart panel also supports toggleable overlays for SMA 20, SMA 50, EMA 20, EMA 50, Bollinger Bands, and 20-period average volume.
+
 ## GCP VM Deployment
 
 1. Create an Ubuntu Compute Engine VM.

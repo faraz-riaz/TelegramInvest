@@ -2,6 +2,12 @@ const state = {
   page: "dashboard",
   password: localStorage.getItem("adminPassword") || "",
   strategies: [],
+  chart: {
+    ticker: null,
+    range: "1D",
+    instance: null,
+    indicators: {sma20: true, sma50: false, ema20: false, ema50: false, bollinger: false, volumeAvg20: false},
+  },
 };
 
 const content = document.querySelector("#content");
@@ -59,6 +65,15 @@ const RULE_CHOICES = [
 
 const METRIC_VALUES = RULE_CHOICES.filter(choice => choice.kind === "metric").map(choice => choice.value);
 const RULE_LABELS = Object.fromEntries(RULE_CHOICES.map(choice => [choice.value, choice.label]));
+const CHART_RANGES = ["2H", "1D", "5D", "1M", "3M", "6M", "1Y"];
+const CHART_INDICATORS = [
+  {key: "sma20", label: "SMA 20"},
+  {key: "sma50", label: "SMA 50"},
+  {key: "ema20", label: "EMA 20"},
+  {key: "ema50", label: "EMA 50"},
+  {key: "bollinger", label: "Bollinger"},
+  {key: "volumeAvg20", label: "Vol avg 20"},
+];
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, char => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"}[char]));
@@ -106,6 +121,46 @@ function valueSummary(rule) {
   return RULE_LABELS[value] || value || "";
 }
 
+function lineData(source, values) {
+  return values
+    .map((value, index) => value == null ? null : {time: source[index].time, value})
+    .filter(Boolean);
+}
+
+function simpleMovingAverage(values, period) {
+  let sum = 0;
+  return values.map((value, index) => {
+    sum += value;
+    if (index >= period) sum -= values[index - period];
+    return index >= period - 1 ? sum / period : null;
+  });
+}
+
+function exponentialMovingAverage(values, period) {
+  const multiplier = 2 / (period + 1);
+  let previous = null;
+  return values.map(value => {
+    previous = previous == null ? value : (value - previous) * multiplier + previous;
+    return previous;
+  });
+}
+
+function standardDeviation(values) {
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  const variance = values.reduce((sum, value) => sum + Math.pow(value - mean, 2), 0) / values.length;
+  return Math.sqrt(variance);
+}
+
+function bollingerBands(values, period = 20, multiplier = 2) {
+  return values.map((_, index) => {
+    if (index < period - 1) return null;
+    const windowValues = values.slice(index - period + 1, index + 1);
+    const middle = windowValues.reduce((sum, value) => sum + value, 0) / period;
+    const offset = standardDeviation(windowValues) * multiplier;
+    return {upper: middle + offset, middle, lower: middle - offset};
+  });
+}
+
 function ruleSummary(rule) {
   const label = RULE_LABELS[rule.indicator] || rule.indicator;
   if (rule.operator === "is_true") return label;
@@ -135,6 +190,7 @@ async function dashboard() {
 
 async function watchlist() {
   const rows = await api("/watchlist");
+  if (!state.chart.ticker && rows.length) state.chart.ticker = rows[0].ticker;
   content.innerHTML = `
     <h1>Watchlist</h1>
     <form id="watchForm" class="panel row">
@@ -148,8 +204,33 @@ async function watchlist() {
       {label: "Exchange", key: "exchange"},
       {label: "Type", key: "asset_type"},
       {label: "Active", render: r => r.active ? "Yes" : "No"},
-      {label: "Actions", render: r => `<button data-toggle="${r.id}">${r.active ? "Deactivate" : "Activate"}</button> <button data-delete="${r.id}">Delete</button>`},
+      {label: "Actions", render: r => `<button data-chart="${r.ticker}">Chart</button> <button data-toggle="${r.id}">${r.active ? "Deactivate" : "Activate"}</button> <button data-delete="${r.id}">Delete</button>`},
     ])}
+    <section class="chart-shell">
+      <div class="chart-head">
+        <div>
+          <h2>${state.chart.ticker ? `${esc(state.chart.ticker)} Chart` : "Watchlist Chart"}</h2>
+          <div id="chartMeta" class="chart-meta">Candlesticks and volume from Alpaca when available.</div>
+        </div>
+        <div class="chart-actions">
+          <select id="chartTicker" ${rows.length ? "" : "disabled"}>
+            ${rows.map(row => `<option value="${esc(row.ticker)}" ${row.ticker === state.chart.ticker ? "selected" : ""}>${esc(row.ticker)}</option>`).join("")}
+          </select>
+          <div class="segmented">
+            ${CHART_RANGES.map(range => `<button type="button" data-range="${range}" class="${range === state.chart.range ? "active" : ""}">${range}</button>`).join("")}
+          </div>
+        </div>
+      </div>
+      <div class="indicator-bar">
+        ${CHART_INDICATORS.map(indicator => `
+          <label>
+            <input type="checkbox" data-indicator="${indicator.key}" ${state.chart.indicators[indicator.key] ? "checked" : ""} />
+            ${indicator.label}
+          </label>
+        `).join("")}
+      </div>
+      <div id="chart" class="chart-canvas"></div>
+    </section>
   `;
   document.querySelector("#watchForm").onsubmit = async event => {
     event.preventDefault();
@@ -165,8 +246,123 @@ async function watchlist() {
   });
   document.querySelectorAll("[data-delete]").forEach(btn => btn.onclick = async () => {
     await api(`/watchlist/${btn.dataset.delete}`, {method: "DELETE"});
+    if (state.chart.ticker === rows.find(row => row.id == btn.dataset.delete)?.ticker) state.chart.ticker = null;
     render();
   });
+  document.querySelectorAll("[data-chart]").forEach(btn => btn.onclick = () => {
+    state.chart.ticker = btn.dataset.chart;
+    renderWatchChart();
+  });
+  const tickerSelect = document.querySelector("#chartTicker");
+  if (tickerSelect) {
+    tickerSelect.onchange = () => {
+      state.chart.ticker = tickerSelect.value;
+      renderWatchChart();
+    };
+  }
+  document.querySelectorAll("[data-range]").forEach(btn => btn.onclick = () => {
+    state.chart.range = btn.dataset.range;
+    document.querySelectorAll("[data-range]").forEach(item => item.classList.toggle("active", item.dataset.range === state.chart.range));
+    renderWatchChart();
+  });
+  document.querySelectorAll("[data-indicator]").forEach(input => input.onchange = () => {
+    state.chart.indicators[input.dataset.indicator] = input.checked;
+    renderWatchChart();
+  });
+  await renderWatchChart();
+}
+
+async function renderWatchChart() {
+  const chartEl = document.querySelector("#chart");
+  const metaEl = document.querySelector("#chartMeta");
+  if (!chartEl || !metaEl) return;
+  if (!state.chart.ticker) {
+    chartEl.innerHTML = `<div class="empty">Add a ticker to see its chart.</div>`;
+    metaEl.textContent = "Candlesticks and volume from Alpaca when available.";
+    return;
+  }
+  if (!window.LightweightCharts) {
+    chartEl.innerHTML = `<div class="empty">Chart library could not load. Check your browser network access.</div>`;
+    return;
+  }
+  chartEl.innerHTML = `<div class="loading">Loading ${esc(state.chart.ticker)}...</div>`;
+  try {
+    const data = await api(`/watchlist/${encodeURIComponent(state.chart.ticker)}/bars?range=${encodeURIComponent(state.chart.range)}`);
+    const candles = data.bars.map(bar => ({
+      time: Math.floor(new Date(bar.time).getTime() / 1000),
+      open: Number(bar.open),
+      high: Number(bar.high),
+      low: Number(bar.low),
+      close: Number(bar.close),
+    }));
+    const volume = data.bars.map(bar => ({
+      time: Math.floor(new Date(bar.time).getTime() / 1000),
+      value: Number(bar.volume),
+      color: Number(bar.close) >= Number(bar.open) ? "rgba(15, 118, 110, 0.35)" : "rgba(180, 35, 24, 0.35)",
+    }));
+    const closeValues = candles.map(bar => bar.close);
+    const volumeValues = volume.map(bar => bar.value);
+    if (state.chart.instance) {
+      state.chart.instance.remove();
+      state.chart.instance = null;
+    }
+    chartEl.innerHTML = "";
+    if (!candles.length) {
+      chartEl.innerHTML = `<div class="empty">No bars returned for ${esc(data.ticker)} in this range.</div>`;
+      metaEl.textContent = `${data.range} uses ${data.timeframe} bars.`;
+      return;
+    }
+    const chart = LightweightCharts.createChart(chartEl, {
+      height: 460,
+      layout: {background: {color: "#ffffff"}, textColor: "#172026"},
+      grid: {vertLines: {color: "#eef2f4"}, horzLines: {color: "#eef2f4"}},
+      rightPriceScale: {borderColor: "#d9e0e5"},
+      timeScale: {borderColor: "#d9e0e5", timeVisible: ["2H", "1D", "5D", "1M"].includes(data.range)},
+      crosshair: {mode: LightweightCharts.CrosshairMode.Normal},
+    });
+    const candleSeries = chart.addCandlestickSeries({
+      upColor: "#0f766e",
+      downColor: "#b42318",
+      borderUpColor: "#0f766e",
+      borderDownColor: "#b42318",
+      wickUpColor: "#0f766e",
+      wickDownColor: "#b42318",
+    });
+    candleSeries.setData(candles);
+    const volumeSeries = chart.addHistogramSeries({priceFormat: {type: "volume"}, priceScaleId: ""});
+    volumeSeries.setData(volume);
+    chart.priceScale("").applyOptions({scaleMargins: {top: 0.82, bottom: 0}});
+    if (state.chart.indicators.sma20) {
+      chart.addLineSeries({color: "#2563eb", lineWidth: 2, priceLineVisible: false, lastValueVisible: false}).setData(lineData(candles, simpleMovingAverage(closeValues, 20)));
+    }
+    if (state.chart.indicators.sma50) {
+      chart.addLineSeries({color: "#7c3aed", lineWidth: 2, priceLineVisible: false, lastValueVisible: false}).setData(lineData(candles, simpleMovingAverage(closeValues, 50)));
+    }
+    if (state.chart.indicators.ema20) {
+      chart.addLineSeries({color: "#f59e0b", lineWidth: 2, priceLineVisible: false, lastValueVisible: false}).setData(lineData(candles, exponentialMovingAverage(closeValues, 20)));
+    }
+    if (state.chart.indicators.ema50) {
+      chart.addLineSeries({color: "#db2777", lineWidth: 2, priceLineVisible: false, lastValueVisible: false}).setData(lineData(candles, exponentialMovingAverage(closeValues, 50)));
+    }
+    if (state.chart.indicators.bollinger) {
+      const bands = bollingerBands(closeValues);
+      chart.addLineSeries({color: "#64748b", lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false}).setData(lineData(candles, bands.map(band => band?.upper)));
+      chart.addLineSeries({color: "#94a3b8", lineWidth: 1, priceLineVisible: false, lastValueVisible: false}).setData(lineData(candles, bands.map(band => band?.middle)));
+      chart.addLineSeries({color: "#64748b", lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false}).setData(lineData(candles, bands.map(band => band?.lower)));
+    }
+    if (state.chart.indicators.volumeAvg20) {
+      chart.addLineSeries({color: "#0891b2", lineWidth: 2, priceScaleId: "", priceLineVisible: false, lastValueVisible: false}).setData(lineData(volume, simpleMovingAverage(volumeValues, 20)));
+    }
+    chart.timeScale().fitContent();
+    state.chart.instance = chart;
+    const activeIndicators = CHART_INDICATORS.filter(indicator => state.chart.indicators[indicator.key]).map(indicator => indicator.label).join(", ");
+    metaEl.textContent = `${data.range} view | ${data.timeframe} candles | ${data.bars.length} bars${activeIndicators ? ` | ${activeIndicators}` : ""}`;
+    const resize = () => chart.applyOptions({width: chartEl.clientWidth});
+    resize();
+    window.onresize = resize;
+  } catch (err) {
+    chartEl.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+  }
 }
 
 async function strategies() {

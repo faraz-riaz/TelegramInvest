@@ -17,11 +17,18 @@ class AlpacaClient:
         self.feed = settings.alpaca_feed
         self.base_url = "https://data.alpaca.markets/v2"
 
-    async def fetch_stock_bars(self, ticker: str, timeframe: str = "5Min", limit: int = 300, feed: str | None = None) -> list[dict[str, Any]]:
+    async def fetch_stock_bars(
+        self,
+        ticker: str,
+        timeframe: str = "5Min",
+        limit: int = 300,
+        feed: str | None = None,
+        start: datetime | None = None,
+    ) -> list[dict[str, Any]]:
         if not self.key or not self.secret:
             raise RuntimeError("Alpaca API credentials are not configured")
-        start = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
-        params = {"timeframe": timeframe, "start": start, "limit": limit, "feed": feed or self.feed, "adjustment": "raw", "sort": "asc"}
+        start_value = start or (datetime.now(timezone.utc) - timedelta(days=10))
+        params = {"timeframe": timeframe, "start": start_value.isoformat(), "limit": limit, "feed": feed or self.feed, "adjustment": "raw", "sort": "asc"}
         headers = {"APCA-API-KEY-ID": self.key, "APCA-API-SECRET-KEY": self.secret}
         async with httpx.AsyncClient(timeout=20) as client:
             response = await client.get(f"{self.base_url}/stocks/{ticker}/bars", params=params, headers=headers)

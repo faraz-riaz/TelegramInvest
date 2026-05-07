@@ -54,6 +54,22 @@ class WatchlistRead(WatchlistBase, ORMModel):
     updated_at: datetime
 
 
+class ChartBar(BaseModel):
+    time: datetime
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+    volume: Decimal
+
+
+class WatchlistChartRead(BaseModel):
+    ticker: str
+    range: str
+    timeframe: str
+    bars: list[ChartBar]
+
+
 class StrategyBase(BaseModel):
     name: str
     description: str | None = None
